@@ -49,9 +49,12 @@ button { background: none; border: 0; color: inherit; font: inherit; padding: 0;
 #grid .empty { grid-column: 1 / -1; padding: 60px 20px; text-align: center; color: #777; font-size: 13px; letter-spacing: .1em; }
 
 #viewer { position: fixed; inset: 0; z-index: 20; background: #000; display: flex; flex-direction: column; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
-#vMedia { flex: 1; display: grid; place-items: center; min-height: 0; }
+#vMedia { flex: 1; display: grid; place-items: center; min-height: 0; overflow: hidden; }
 #vMedia > * { max-width: 100%; max-height: 100%; }
-.vBar { display: flex; justify-content: space-around; padding: 16px; font-size: 13px; letter-spacing: .15em; }
+.vBar { position: relative; z-index: 2; flex: none; display: flex; justify-content: space-around; gap: 8px; padding: 10px 12px 14px; font-size: 13px; letter-spacing: .12em; background: #000; }
+.vBar button { flex: 1; min-height: 48px; border-radius: 12px; background: #2c2c2e; touch-action: manipulation; }
+#vShare { background: #2f7cf6 !important; font-weight: 600; }
+#vDel { color: #ff5a52; }
 
 /* settings */
 #setWrap { position: fixed; inset: 0; z-index: 30; background: rgba(0,0,0,.45); display: grid; place-items: center; }

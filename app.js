@@ -277,15 +277,21 @@ function openViewer(c) {
   if (c.type === 'video') Object.assign(el, { controls: true, playsInline: true, autoplay: true, loop: true });
   $('#vMedia').replaceChildren(el);
   $('#viewer').hidden = false;
-  const ext = c.blob.type.includes('mp4') ? 'mp4' : c.blob.type.includes('webm') ? 'webm' : 'jpg';
+  const mime = c.blob.type.split(';')[0] || (c.type === 'video' ? 'video/mp4' : 'image/jpeg'); // codecs suffix makes canShare() say no
+  const ext = mime.includes('mp4') ? 'mp4' : mime.includes('webm') ? 'webm' : 'jpg';
   const name = `VHS_${new Date(c.ts).toISOString().replace(/[:.]/g, '-').slice(0, 19)}.${ext}`;
+  const file = new File([c.blob], name, { type: mime });
+  // iOS has no direct camera-roll API for web apps: the share sheet's "Save Video / Save Image" is the way, so open it at once.
   $('#vShare').onclick = async () => {
-    const file = new File([c.blob], name, { type: c.blob.type });
-    if (navigator.canShare?.({ files: [file] })) return navigator.share({ files: [file] }).catch(() => {});
+    try {
+      if (navigator.canShare?.({ files: [file] })) return await navigator.share({ files: [file] });
+    } catch (e) { if (e.name === 'AbortError') return; }
     Object.assign(document.createElement('a'), { href: vUrl, download: name }).click();
   };
-  $('#vDel').onclick = async () => {
-    if (!confirm('Delete this clip?')) return;
+  const del = $('#vDel'); let armed = 0;
+  del.textContent = 'delete';
+  del.onclick = async () => {
+    if (!armed) { armed = 1; del.textContent = 'tap again to delete'; setTimeout(() => { armed = 0; del.textContent = 'delete'; }, 3000); return; }
     await tx('readwrite', (s) => s.delete(c.id));
     closeViewer(); openGallery();
   };
