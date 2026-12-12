@@ -221,7 +221,7 @@ function segment() {
   seg.segmentForVideo(cam, performance.now(), (r) => {
     const m = r.categoryMask; if (!m) return;
     const a = m.getAsUint8Array(), u = new Uint8Array(a.length);
-    for (let i = 0; i < a.length; i++) u[i] = a[i] ? 255 : 0; // 0 = background, anything else = person
+    for (let i = 0; i < a.length; i++) u[i] = a[i] ? 0 : 255; // this model's category 0 is the person, so invert: 255 = keep
     vhs.uploadMask(u, m.width, m.height); haveMask = true; m.close();
   });
 }
@@ -232,31 +232,34 @@ function segment() {
 const MIMES = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'];
 const FRAME_US = 1e6 / 30;
 async function makeMp4Rec() {
-  if (!window.VideoEncoder || !window.AudioEncoder) return null;
+  if (!window.VideoEncoder) return null;
   const W = cv.width, H = cv.height;
   const live = st.audio.filter((t) => t.readyState === 'live');
-  const actx = live.length ? new AudioContext() : null; // created first so it stays inside the tap gesture
+  const actx = live.length && window.AudioEncoder ? new AudioContext() : null; // created first so it stays inside the tap gesture
   const vcfg = (codec) => ({ codec, width: W, height: H, bitrate: Math.min(40e6, Math.max(12e6, W * H * 30 * 0.2)), framerate: 30 });
   let vc = null;
   for (const c of ['avc1.640034', 'avc1.64002A', 'avc1.4d002a', 'avc1.42002a'])
     if ((await VideoEncoder.isConfigSupported(vcfg(c)).catch(() => ({}))).supported) { vc = vcfg(c); break; }
   const sr = actx?.sampleRate || 48000;
   const acfg = { codec: 'mp4a.40.2', sampleRate: sr, numberOfChannels: 1, bitrate: 128000 };
-  if (!vc || (actx && !(await AudioEncoder.isConfigSupported(acfg).catch(() => ({}))).supported)) { actx?.close(); return null; }
+  if (!vc) { actx?.close(); return null; }
+  const useAudio = actx && (await AudioEncoder.isConfigSupported(acfg).catch(() => ({}))).supported;
+  if (actx && !useAudio) actx.close();
   const { Muxer, ArrayBufferTarget } = await import('./lib/mp4-muxer.mjs');
   const target = new ArrayBufferTarget();
   const mux = new Muxer({ target, fastStart: 'in-memory', firstTimestampBehavior: 'offset',
-    video: { codec: 'avc', width: W, height: H, frameRate: 30 }, ...(actx ? { audio: { codec: 'aac', numberOfChannels: 1, sampleRate: sr } } : {}) });
-  const ve = new VideoEncoder({ output: (c, m) => mux.addVideoChunk(c, m), error: console.error });
+    video: { codec: 'avc', width: W, height: H, frameRate: 30 }, ...(useAudio ? { audio: { codec: 'aac', numberOfChannels: 1, sampleRate: sr } } : {}) });
+  let err = null, aerr = null;
+  const ve = new VideoEncoder({ output: (c, m) => { chunks++; mux.addVideoChunk(c, m); }, error: (e) => (err = e) });
   ve.configure(vc);
   let ae = null, node = null;
-  if (actx) {
-    ae = new AudioEncoder({ output: (c, m) => mux.addAudioChunk(c, m), error: console.error });
+  if (useAudio) {
+    ae = new AudioEncoder({ output: (c, m) => mux.addAudioChunk(c, m), error: (e) => (aerr = e) });
     ae.configure(acfg);
     await actx.resume();
     node = buildAudioChain(actx, live);
   }
-  const t0 = performance.now(); let n = 0, lastTs = -1, samples = 0;
+  const t0 = performance.now(); let n = 0, lastTs = -1, samples = 0, chunks = 0;
   if (node) node.onaudioprocess = (e) => {
     const d = new Float32Array(e.inputBuffer.getChannelData(0)); // copy: the buffer is reused
     ae.encode(new AudioData({ format: 'f32-planar', sampleRate: sr, numberOfFrames: d.length, numberOfChannels: 1,
@@ -264,16 +267,20 @@ async function makeMp4Rec() {
     samples += d.length;
   };
   return {
+    ok: () => !err && chunks > 0, failed: () => !!err,
     frame() { // called once per rendered frame
       const ts = Math.round((performance.now() - t0) / (FRAME_US / 1000)) * FRAME_US; // snap to the 30 fps grid
       if (ts <= lastTs || ve.encodeQueueSize > 6) return; // drop duplicates / back-pressure
       lastTs = ts;
-      const f = new VideoFrame(cv, { timestamp: Math.round(ts) });
-      ve.encode(f, { keyFrame: n++ % 60 === 0 }); f.close();
+      try { const f = new VideoFrame(cv, { timestamp: Math.round(ts) }); ve.encode(f, { keyFrame: n++ % 60 === 0 }); f.close(); }
+      catch (e) { err = err || e; } // never let a bad frame break the render loop
     },
     async stop() {
       if (node) { node.disconnect(); node.onaudioprocess = null; }
-      await ve.flush(); await ae?.flush(); mux.finalize(); actx?.close();
+      const tmo = (p) => Promise.race([p.catch((e) => console.warn(e)), new Promise((r) => setTimeout(r, 5000))]); // never hang the save
+      await tmo(ve.flush()); if (ae) await tmo(ae.flush());
+      if (err) throw err; // video failed: nothing usable
+      mux.finalize(); if (useAudio) actx.close();
       return new Blob([target.buffer], { type: 'video/mp4' });
     },
   };
@@ -299,16 +306,8 @@ function buildAudioChain(actx, tracks) {
   proc.connect(mute).connect(actx.destination);
   return proc;
 }
-async function startRec() {
-  $('#shutter').classList.add('rec');
-  const t0 = Date.now();
-  let m = null;
-  try { m = await makeMp4Rec(); } catch (e) { console.warn('mp4 path failed', e); }
-  if (m) {
-    st.rec = { stop: async () => addClip('video', await m.stop(), (Date.now() - t0) / 1000), frame: () => m.frame() };
-    return;
-  }
-  // fallback: MediaRecorder
+const fail = (e) => { msg.hidden = false; msg.textContent = 'SAVE FAILED\n' + (e?.message || e); setTimeout(() => (msg.hidden = true), 5000); };
+function startFallback(t0) { // MediaRecorder: the path that worked before the MP4 rewrite
   const vs = cv.captureStream(30);
   const stream = new MediaStream([...vs.getVideoTracks(), ...st.audio.filter((t) => t.readyState === 'live')]);
   const mimeType = MIMES.find((x) => MediaRecorder.isTypeSupported(x)) || '';
@@ -317,13 +316,34 @@ async function startRec() {
   r.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   const done = new Promise((res) => (r.onstop = res));
   r.start(1000);
-  st.rec = { stop: async () => { r.stop(); await done; vs.getTracks().forEach((t) => t.stop());
-    await addClip('video', new Blob(chunks, { type: r.mimeType || mimeType || 'video/webm' }), (Date.now() - t0) / 1000); } };
+  return { stop: async () => { try { r.stop(); await done; vs.getTracks().forEach((t) => t.stop());
+    await addClip('video', new Blob(chunks, { type: r.mimeType || mimeType || 'video/webm' }), (Date.now() - t0) / 1000); } catch (e) { fail(e); } } };
+}
+async function startRec() {
+  $('#shutter').classList.add('rec');
+  const t0 = Date.now();
+  let cancelled = false;
+  st.rec = { stop: () => (cancelled = true) }; // placeholder so a tap during async setup stops instead of double-starting
+  let m = null;
+  try { m = await makeMp4Rec(); } catch (e) { console.warn('mp4 path failed', e); }
+  let rec;
+  if (m) {
+    rec = { frame: () => m.frame(), stop: async () => {
+      try { await addClip('video', await m.stop(), (Date.now() - t0) / 1000); } catch (e) { fail(e); }
+    } };
+    // watchdog: if the encoder produced nothing after 6s or it errored (some phones), switch to MediaRecorder instead of losing the clip
+    const wd = setInterval(() => {
+      if (st.rec !== rec) return clearInterval(wd);
+      if (m.failed() || (Date.now() - t0 > 6000 && !m.ok())) { clearInterval(wd); st.rec = startFallback(Date.now()); }
+    }, 500);
+  } else rec = startFallback(t0);
+  if (cancelled) { $('#shutter').classList.remove('rec'); st.rec = null; setTimeout(() => rec.stop(), 300); return; }
+  st.rec = rec;
 }
 function stopRec() {
   const r = st.rec; st.rec = null;
   $('#shutter').classList.remove('rec');
-  r?.stop();
+  Promise.resolve(r?.stop()).catch(fail);
 }
 function snap() { cv.toBlob((b) => b && addClip('photo', b, 0), 'image/jpeg', 0.92); }
 
