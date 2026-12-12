@@ -306,7 +306,7 @@ function buildAudioChain(actx, tracks) {
   proc.connect(mute).connect(actx.destination);
   return proc;
 }
-const fail = (e) => { msg.hidden = false; msg.textContent = 'SAVE FAILED\n' + (e?.message || e); setTimeout(() => (msg.hidden = true), 5000); };
+const fail = (e) => { msg.hidden = false; msg.textContent = 'SAVE FAILED\n' + (e?.message || e); setTimeout(() => (msg.hidden = true), 15000); };
 function startFallback(t0) { // MediaRecorder: the path that worked before the MP4 rewrite
   const vs = cv.captureStream(30);
   const stream = new MediaStream([...vs.getVideoTracks(), ...st.audio.filter((t) => t.readyState === 'live')]);
@@ -316,7 +316,8 @@ function startFallback(t0) { // MediaRecorder: the path that worked before the M
   r.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   const done = new Promise((res) => (r.onstop = res));
   r.start(1000);
-  return { stop: async () => { try { r.stop(); await done; vs.getTracks().forEach((t) => t.stop());
+  return { discard: () => { try { r.ondataavailable = null; r.stop(); vs.getTracks().forEach((t) => t.stop()); } catch {} },
+    stop: async () => { try { r.stop(); await done; vs.getTracks().forEach((t) => t.stop());
     await addClip('video', new Blob(chunks, { type: r.mimeType || mimeType || 'video/webm' }), (Date.now() - t0) / 1000); } catch (e) { fail(e); } } };
 }
 async function startRec() {
@@ -328,14 +329,13 @@ async function startRec() {
   try { m = await makeMp4Rec(); } catch (e) { console.warn('mp4 path failed', e); }
   let rec;
   if (m) {
+    const backup = startFallback(t0); // safety net: if the MP4 encoder fails on this phone, the clip is still saved
     rec = { frame: () => m.frame(), stop: async () => {
-      try { await addClip('video', await m.stop(), (Date.now() - t0) / 1000); } catch (e) { fail(e); }
+      let blob = null, why = '';
+      try { blob = await m.stop(); if (blob.size < 20000) { why = 'tiny file ' + blob.size; blob = null; } } catch (e) { why = e?.message || String(e); }
+      if (blob) { backup.discard(); try { await addClip('video', blob, (Date.now() - t0) / 1000); } catch (e) { fail(e); } }
+      else { console.warn('mp4 failed:', why); await backup.stop(); }
     } };
-    // watchdog: if the encoder produced nothing after 6s or it errored (some phones), switch to MediaRecorder instead of losing the clip
-    const wd = setInterval(() => {
-      if (st.rec !== rec) return clearInterval(wd);
-      if (m.failed() || (Date.now() - t0 > 6000 && !m.ok())) { clearInterval(wd); st.rec = startFallback(Date.now()); }
-    }, 500);
   } else rec = startFallback(t0);
   if (cancelled) { $('#shutter').classList.remove('rec'); st.rec = null; setTimeout(() => rec.stop(), 300); return; }
   st.rec = rec;
