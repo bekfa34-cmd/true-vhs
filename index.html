@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<meta name="theme-color" content="#000">
+<title>True VHS</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <button id="bInfo" class="ic r" aria-label="Info"></button>
+    <button id="bZoom" class="ic r" aria-label="Zoom in">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
+    </button>
+    <button id="bMode" class="mode r">[VIDEO]</button>
+    <button id="bFlash" class="ic r" aria-label="Flash" aria-pressed="false">
+      <svg viewBox="0 0 24 24"><path d="M13 2 5 13.5h6L10 22l8-11.5h-6z"/></svg>
+    </button>
+    <button id="bSet" class="ic r" aria-label="Settings">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/><circle cx="12" cy="12" r="6.3"/></svg>
+    </button>
+  </header>
+
+  <div id="vf"><canvas id="cv"></canvas><div id="msg" hidden></div></div>
+
+  <div id="presets" role="listbox" aria-label="Presets"></div>
+
+  <footer id="bottom">
+    <button id="bGal" class="ic r" aria-label="Gallery">
+      <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="1.5"/><path d="M7 4v16M17 4v16M3 8h4M3 12h4M3 16h4M17 8h4M17 12h4M17 16h4"/></svg>
+    </button>
+    <button id="shutter" aria-label="Record"><i></i></button>
+    <button id="bFlip" class="ic r" aria-label="Flip camera">
+      <svg viewBox="0 0 24 24"><path d="M19 8.5A7.5 7.5 0 0 0 5.2 9M5 15.5A7.5 7.5 0 0 0 18.8 15"/><path d="M19.5 4.5v4.3h-4.3M4.5 19.5v-4.3h4.3"/></svg>
+    </button>
+    <button id="bMenu" class="ic" aria-label="Library">
+      <svg viewBox="0 0 24 24"><path d="M7 5v14M12 5v14M17 5v14"/></svg>
+    </button>
+  </footer>
+</div>
+
+<!-- gallery -->
+<section id="sheet" class="sheet" hidden>
+  <div class="sheetBar">
+    <div class="tabs"><button class="on" data-t="v">Videos</button><button data-t="c">Collections</button></div>
+    <button id="gClose" class="ic" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+  </div>
+  <div id="grid"></div>
+</section>
+
+<!-- one clip -->
+<section id="viewer" hidden>
+  <div id="vMedia"></div>
+  <div class="vBar">
+    <button id="vBack">close</button><button id="vShare">save / share</button><button id="vDel">delete</button>
+  </div>
+</section>
+
+<!-- settings -->
+<div id="setWrap" hidden><section id="settings"></section></div>
+
+<video id="cam" playsinline muted autoplay></video>
+<script type="module" src="app.js"></script>
+</body>
+</html>
