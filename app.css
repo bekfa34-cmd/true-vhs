@@ -89,3 +89,4 @@ button { background: none; border: 0; color: inherit; font: inherit; padding: 0;
 .land #bottom { position: absolute; top: 0; right: 0; bottom: 0; width: 120px; height: auto; flex-direction: column; padding: 10px 0; z-index: 2; margin: 0; }
 .land #bMenu { right: 8px; bottom: 6px; }
 #settings { max-height: 92vh; overflow-y: auto; }
+.row input[type=range]{width:120px;accent-color:var(--acc)}

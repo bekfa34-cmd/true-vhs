@@ -25,14 +25,17 @@ const VS = `#version 300 es
 in vec2 p; out vec2 uv; void main(){ uv=p*.5+.5; gl_Position=vec4(p,0,1); }`;
 
 const SRC = HEAD + `
-uniform sampler2D cam, osd; uniform vec2 tape, crop; uniform int rot;
-uniform float mirror, frame, jit, track, zoom, live;
+uniform sampler2D cam, osd, mask; uniform vec2 tape, crop; uniform int rot;
+uniform float mirror, frame, jit, track, zoom, live, useMask;
 vec3 cam1(vec2 w){
   vec2 c=w-.5;
   vec2 s = rot==1? vec2(c.y,-c.x) : rot==2? -c : rot==3? vec2(-c.y,c.x) : c;
   vec2 q=.5+s*crop/zoom;
   if(mirror>.5) q.x=1.-q.x;
-  return live>.5 ? texture(cam,q).rgb : vec3(.08);
+  if(live<.5) return vec3(.08);
+  vec3 pc=texture(cam,q).rgb;
+  if(useMask>.5) pc=mix(vec3(1.),pc,smoothstep(.3,.7,texture(mask,q).r)); // cutout: white behind the person
+  return pc;
 }
 void main(){
   float line=floor(uv.y*tape.y);
@@ -195,6 +198,7 @@ export function createVHS(canvas) {
   };
   const camTex = tex();
   const osdTex = tex();
+  const maskTex = tex();
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); // all textures bottom-up, like the framebuffers
 
   let T = null; // tape-space targets
@@ -230,6 +234,11 @@ export function createVHS(canvas) {
       const L = Math.round((240 * k) / Math.min(1, aspect));
       return { N: Math.round(L * aspect * 2), L };
     },
+    uploadMask(u8, w, h) {
+      gl.bindTexture(gl.TEXTURE_2D, maskTex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, w, h, 0, gl.RED, gl.UNSIGNED_BYTE, u8);
+    },
     uploadOSD(c) {
       gl.bindTexture(gl.TEXTURE_2D, osdTex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
@@ -253,10 +262,10 @@ export function createVHS(canvas) {
       const crop = ac > disp ? [disp / ac, 1] : [1, ac / disp];
       const tape = [N, L];
 
-      use(P.src, T.src.fb, N, L, { cam: camTex, osd: osdTex });
+      use(P.src, T.src.fb, N, L, { cam: camTex, osd: osdTex, mask: maskTex });
       u1i(P.src, 'rot', s.rot);
       uf(P.src, { tape, crop, mirror: +s.mirror, frame: s.frame, jit: k.jit * (1 + s.shake * 2),
-        track: k.track, zoom: s.zoom, live: +s.live });
+        track: k.track, zoom: s.zoom, live: +s.live, useMask: +!!s.cut });
       draw();
 
       const prev = T.hist[ping];
@@ -271,7 +280,7 @@ export function createVHS(canvas) {
 
       use(P.out, null, canvas.width, canvas.height, { hist: cur.t, bloom: T.bloom.t });
       u3(P.out, 'focus', s.focus || [0.5, 0.5, 0.2]);
-      uf(P.out, { dof: s.cine ? 0.85 : 0, tape, frame: s.frame, cnoise: k.cnoise, lnoise: k.lnoise, sat: k.sat, lift: k.lift,
+      uf(P.out, { dof: s.cine ? (s.dof ?? 0.85) : 0, tape, frame: s.frame, cnoise: k.cnoise, lnoise: k.lnoise, sat: k.sat, lift: k.lift,
         gain: k.gain, curve: k.curve, con: k.con, bloomAmt: k.bloom, noiseMul: 1 + s.shake * 1.5, tint: k.tint });
       draw();
     },

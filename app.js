@@ -6,10 +6,11 @@ const NAMES = ['true vhs', 'contrast', '1998', 'lo-fi', 'damaged', 'muted', 'rgb
 const ASPECTS = { '4:3': 4 / 3, '1:1': 1, '16:9': 16 / 9 };
 
 /* ---------- settings ---------- */
-const DEF = { aspect: '4:3', timer: 0, playSP: false, demo: false, cinematic: false, dateStyle: 'Alternative', showDate: true,
-  showTime: true, useCustom: false, customDate: new Date().toISOString().slice(0, 10), right: false,
+const DEF = { aspect: '4:3', timer: 0, playSP: false, demo: false, cinematic: false, dateStyle: 'Alternative', showDate: false,
+  showTime: false, cineAmt: 0.85, audioFx: false, cutout: false, v: 2, useCustom: false, customDate: new Date().toISOString().slice(0, 10), right: false,
   portrait: true, shakeNoise: true };
 const S = { ...DEF, ...JSON.parse(localStorage.getItem('truevhs.settings') || '{}') };
+if (S.v !== 2) { S.v = 2; S.showDate = false; S.showTime = false; } // one-time: dates off by default
 const save = () => localStorage.setItem('truevhs.settings', JSON.stringify(S));
 
 /* ---------- state ---------- */
@@ -34,7 +35,8 @@ function layout() {
   if (land) st.rot = 0; // browser already rotated the page
   document.documentElement.classList.toggle('land', land);
   const A = worldAspect();
-  const W = A >= 1 ? Math.round(720 * A) : 720, H = A >= 1 ? 720 : Math.round(720 / A);
+  const ev = (x) => Math.round(x / 2) * 2; // even sizes for H.264
+  const W = A >= 1 ? ev(720 * A) : 720, H = A >= 1 ? 720 : ev(720 / A);
   if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; osd.width = W; osd.height = H; osdKey = ''; }
   const disp = st.rot % 2 ? 1 / A : A;
   const app = $('#app');
@@ -194,31 +196,134 @@ function loop(now) {
   drawOSD(Date.now());
   st.frame++;
   vhs.render({ video: cam, live: cam.readyState >= 2, aspect: A, rot: st.rot, mirror: st.facing === 'user' && !test,
-    zoom: st.zoom, preset: st.preset, frame: st.frame, shake: st.shake, cine: S.cinematic, focus: S.cinematic ? subject(A) : null });
+    zoom: st.zoom, preset: st.preset, frame: st.frame, shake: st.shake, cine: S.cinematic, dof: S.cineAmt, cut: cutReady(), focus: S.cinematic ? subject(A) : null });
+  st.rec?.frame?.();
+  if (S.cutout) segment();
+}
+
+/* ---------- cutout: person segmentation -> mask texture (white background in the shader) ---------- */
+let seg = null, segState = 0, segN = 0, haveMask = false; // segState: 0 idle, 1 loading, 2 ready, -1 failed
+const cutReady = () => S.cutout && haveMask;
+async function loadSeg() {
+  segState = 1;
+  try {
+    const { ImageSegmenter, FilesetResolver } = await import('./lib/vision_bundle.mjs');
+    const fs = await FilesetResolver.forVisionTasks('./lib/wasm');
+    seg = await ImageSegmenter.createFromOptions(fs, {
+      baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/latest/selfie_segmenter.tflite', delegate: 'GPU' },
+      runningMode: 'VIDEO', outputCategoryMask: true, outputConfidenceMasks: false });
+    segState = 2;
+  } catch (e) { console.warn('cutout unavailable', e); segState = -1; msg.hidden = false; msg.textContent = 'CUTOUT UNAVAILABLE\n' + (e.message || e); setTimeout(() => (msg.hidden = true), 3000); }
+}
+function segment() {
+  if (segState === 0) loadSeg();
+  if (segState !== 2 || cam.readyState < 2 || ++segN % 2) return; // every other frame (~15 Hz)
+  seg.segmentForVideo(cam, performance.now(), (r) => {
+    const m = r.categoryMask; if (!m) return;
+    const a = m.getAsUint8Array(), u = new Uint8Array(a.length);
+    for (let i = 0; i < a.length; i++) u[i] = a[i] ? 255 : 0; // 0 = background, anything else = person
+    vhs.uploadMask(u, m.width, m.height); haveMask = true; m.close();
+  });
 }
 
 /* ---------- capture ---------- */
+/* Real MP4: WebCodecs H.264 + AAC muxed into one plain (non-fragmented) file at steady 30 fps.
+   Falls back to MediaRecorder only if the browser lacks WebCodecs/AAC. */
 const MIMES = ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm'];
-function startRec() {
+const FRAME_US = 1e6 / 30;
+async function makeMp4Rec() {
+  if (!window.VideoEncoder || !window.AudioEncoder) return null;
+  const W = cv.width, H = cv.height;
+  const live = st.audio.filter((t) => t.readyState === 'live');
+  const actx = live.length ? new AudioContext() : null; // created first so it stays inside the tap gesture
+  const vcfg = (codec) => ({ codec, width: W, height: H, bitrate: Math.min(40e6, Math.max(12e6, W * H * 30 * 0.2)), framerate: 30 });
+  let vc = null;
+  for (const c of ['avc1.640034', 'avc1.64002A', 'avc1.4d002a', 'avc1.42002a'])
+    if ((await VideoEncoder.isConfigSupported(vcfg(c)).catch(() => ({}))).supported) { vc = vcfg(c); break; }
+  const sr = actx?.sampleRate || 48000;
+  const acfg = { codec: 'mp4a.40.2', sampleRate: sr, numberOfChannels: 1, bitrate: 128000 };
+  if (!vc || (actx && !(await AudioEncoder.isConfigSupported(acfg).catch(() => ({}))).supported)) { actx?.close(); return null; }
+  const { Muxer, ArrayBufferTarget } = await import('./lib/mp4-muxer.mjs');
+  const target = new ArrayBufferTarget();
+  const mux = new Muxer({ target, fastStart: 'in-memory', firstTimestampBehavior: 'offset',
+    video: { codec: 'avc', width: W, height: H, frameRate: 30 }, ...(actx ? { audio: { codec: 'aac', numberOfChannels: 1, sampleRate: sr } } : {}) });
+  const ve = new VideoEncoder({ output: (c, m) => mux.addVideoChunk(c, m), error: console.error });
+  ve.configure(vc);
+  let ae = null, node = null;
+  if (actx) {
+    ae = new AudioEncoder({ output: (c, m) => mux.addAudioChunk(c, m), error: console.error });
+    ae.configure(acfg);
+    await actx.resume();
+    node = buildAudioChain(actx, live);
+  }
+  const t0 = performance.now(); let n = 0, lastTs = -1, samples = 0;
+  if (node) node.onaudioprocess = (e) => {
+    const d = new Float32Array(e.inputBuffer.getChannelData(0)); // copy: the buffer is reused
+    ae.encode(new AudioData({ format: 'f32-planar', sampleRate: sr, numberOfFrames: d.length, numberOfChannels: 1,
+      timestamp: Math.round(samples / sr * 1e6), data: d }));
+    samples += d.length;
+  };
+  return {
+    frame() { // called once per rendered frame
+      const ts = Math.round((performance.now() - t0) / (FRAME_US / 1000)) * FRAME_US; // snap to the 30 fps grid
+      if (ts <= lastTs || ve.encodeQueueSize > 6) return; // drop duplicates / back-pressure
+      lastTs = ts;
+      const f = new VideoFrame(cv, { timestamp: Math.round(ts) });
+      ve.encode(f, { keyFrame: n++ % 60 === 0 }); f.close();
+    },
+    async stop() {
+      if (node) { node.disconnect(); node.onaudioprocess = null; }
+      await ve.flush(); await ae?.flush(); mux.finalize(); actx?.close();
+      return new Blob([target.buffer], { type: 'video/mp4' });
+    },
+  };
+}
+/* Mic -> (optional VHS "telephone" EQ + grit + hiss) -> ScriptProcessor that hands PCM to the encoder. */
+function buildAudioChain(actx, tracks) {
+  const src = actx.createMediaStreamSource(new MediaStream(tracks));
+  const proc = actx.createScriptProcessor(4096, 1, 1);
+  if (S.audioFx) {
+    const hp = new BiquadFilterNode(actx, { type: 'highpass', frequency: 220, Q: 0.7 });
+    const lp = new BiquadFilterNode(actx, { type: 'lowpass', frequency: 4200, Q: 0.9 });
+    const mid = new BiquadFilterNode(actx, { type: 'peaking', frequency: 1800, gain: 4, Q: 0.8 });
+    const ws = new WaveShaperNode(actx, { oversample: '2x', curve: Float32Array.from({ length: 1024 }, (_, i) => Math.tanh((i / 511.5 - 1) * 2.2) / Math.tanh(2.2)) });
+    const hiss = actx.createBufferSource(); // quiet filtered noise
+    hiss.buffer = actx.createBuffer(1, actx.sampleRate * 2, actx.sampleRate);
+    hiss.buffer.getChannelData(0).forEach((_, i, a) => (a[i] = Math.random() * 2 - 1));
+    hiss.loop = true; hiss.start();
+    const hg = new GainNode(actx, { gain: 0.012 }), hf = new BiquadFilterNode(actx, { type: 'highpass', frequency: 1500 });
+    src.connect(hp).connect(mid).connect(ws).connect(lp).connect(proc);
+    hiss.connect(hf).connect(hg).connect(proc);
+  } else src.connect(proc);
+  const mute = new GainNode(actx, { gain: 0 }); // processor only runs when connected; keep it silent
+  proc.connect(mute).connect(actx.destination);
+  return proc;
+}
+async function startRec() {
+  $('#shutter').classList.add('rec');
+  const t0 = Date.now();
+  let m = null;
+  try { m = await makeMp4Rec(); } catch (e) { console.warn('mp4 path failed', e); }
+  if (m) {
+    st.rec = { stop: async () => addClip('video', await m.stop(), (Date.now() - t0) / 1000), frame: () => m.frame() };
+    return;
+  }
+  // fallback: MediaRecorder
   const vs = cv.captureStream(30);
   const stream = new MediaStream([...vs.getVideoTracks(), ...st.audio.filter((t) => t.readyState === 'live')]);
-  const mimeType = MIMES.find((m) => MediaRecorder.isTypeSupported(m)) || '';
-  const bps = Math.min(160e6, Math.max(20e6, cv.width * cv.height * 30 * 0.32));
-  const r = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: bps });
-  const chunks = [], t0 = Date.now();
+  const mimeType = MIMES.find((x) => MediaRecorder.isTypeSupported(x)) || '';
+  const r = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: Math.min(40e6, Math.max(12e6, cv.width * cv.height * 30 * 0.2)) });
+  const chunks = [];
   r.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  r.onstop = async () => {
-    vs.getTracks().forEach((t) => t.stop());
-    const blob = new Blob(chunks, { type: r.mimeType || mimeType || 'video/webm' });
-    await addClip('video', blob, (Date.now() - t0) / 1000);
-  };
+  const done = new Promise((res) => (r.onstop = res));
   r.start(1000);
-  st.rec = r;
-  $('#shutter').classList.add('rec');
+  st.rec = { stop: async () => { r.stop(); await done; vs.getTracks().forEach((t) => t.stop());
+    await addClip('video', new Blob(chunks, { type: r.mimeType || mimeType || 'video/webm' }), (Date.now() - t0) / 1000); } };
 }
 function stopRec() {
-  st.rec?.stop(); st.rec = null;
+  const r = st.rec; st.rec = null;
   $('#shutter').classList.remove('rec');
+  r?.stop();
 }
 function snap() { cv.toBlob((b) => b && addClip('photo', b, 0), 'image/jpeg', 0.92); }
 
@@ -306,7 +411,8 @@ document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => open
 const TABS = {
   MAIN: { acc: '#9b6bff', rows: [
     ['aspect', 'ASPECT RATIO', 'step', Object.keys(ASPECTS)], ['timer', 'TIMER', 'step', [0, 3, 5, 10]],
-    ['playSP', 'PLAY SP', 'check'], ['demo', 'SHOW DEMO TAG', 'check'], ['cinematic', 'CINEMATIC', 'check']] },
+    ['playSP', 'PLAY SP', 'check'], ['demo', 'SHOW DEMO TAG', 'check'], ['cinematic', 'CINEMATIC', 'check'], ['cineAmt', 'BLUR AMOUNT', 'range'],
+    ['audioFx', 'VHS AUDIO', 'check'], ['cutout', 'CUTOUT (WHITE BG)', 'check']] },
   DATE: { acc: '#2ec4b6', rows: [
     ['dateStyle', 'STYLE', 'select', ['Alternative', 'Tall']], ['showDate', 'SHOW: DATE', 'check'],
     ['showTime', 'SHOW: TIME', 'check'], ['useCustom', 'USE CUSTOM DATE', 'check'],
@@ -339,6 +445,10 @@ function renderSettings(tab = 'MAIN') {
       const btn = (t, d) => Object.assign(document.createElement('button'), { textContent: t, onclick: () => mv(d), ariaLabel: (d < 0 ? 'Previous ' : 'Next ') + label });
       w.append(btn('◀', -1), out, btn('▶', 1)); show();
       row.append(w);
+    } else if (type === 'range') {
+      const i = Object.assign(document.createElement('input'), { type: 'range', id, min: 0.2, max: 1.5, step: 0.05, value: S[k] });
+      i.oninput = () => set(+i.value);
+      row.append(i);
     } else if (type === 'select') {
       const s = document.createElement('select'); s.id = id;
       s.innerHTML = opts.map((o) => `<option${o === S[k] ? ' selected' : ''}>${o}</option>`).join('');
