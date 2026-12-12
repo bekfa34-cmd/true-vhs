@@ -55,6 +55,7 @@ function layout() {
 /* ---------- camera ---------- */
 const test = new URLSearchParams(location.search).get('test');
 async function openCamera() {
+  st.file = false; cam.onended = null; cam.loop = false; cam.volume = 1;
   if (test) {
     Object.assign(cam, { src: test, loop: true, muted: true, crossOrigin: 'anonymous' });
     await cam.play().catch(() => {});
@@ -195,7 +196,7 @@ function loop(now) {
   const A = layout();
   drawOSD(Date.now());
   st.frame++;
-  vhs.render({ video: cam, live: cam.readyState >= 2, aspect: A, rot: st.rot, mirror: st.facing === 'user' && !test,
+  vhs.render({ video: cam, live: cam.readyState >= 2, aspect: A, rot: st.rot, mirror: st.facing === 'user' && !test && !st.file,
     zoom: st.zoom, preset: st.preset, frame: st.frame, shake: st.shake, cine: S.cinematic, dof: S.cineAmt, cut: cutReady(), focus: S.cinematic ? subject(A) : null });
   st.rec?.frame?.();
   if (S.cutout) segment();
@@ -538,3 +539,31 @@ pick(st.preset);
 requestAnimationFrame(() => [...bar.children].find((b) => b.textContent === st.preset)?.scrollIntoView({ inline: 'center', block: 'nearest' }));
 openCamera();
 requestAnimationFrame(loop);
+
+/* ---------- import: pick a photo/video and it is processed whole, then saved to the gallery ---------- */
+async function loadSource(f) {
+  if (!f || st.rec) return;
+  st.stream?.getTracks().forEach((t) => t.stop()); st.stream = null; st.audio = []; st.file = true;
+  msg.hidden = true; cam.srcObject = null; cam.onended = null;
+  const u = URL.createObjectURL(f);
+  if (f.type.startsWith('video')) {
+    Object.assign(cam, { src: u, loop: false, muted: false, volume: 0 }); // volume 0: silent speaker, audio still captured
+    try { await cam.play(); } catch {}
+    try { st.audio = cam.captureStream().getAudioTracks(); } catch {}
+    cam.currentTime = 0;
+    await startRec();
+    cam.onended = () => { cam.onended = null; stopRec(); cam.loop = true; cam.play().catch(() => {}); };
+  } else {
+    const img = new Image(); img.src = u;
+    try { await img.decode(); } catch { return fail('Could not read that file'); }
+    const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+    const g = c.getContext('2d'), s = c.captureStream(30);
+    cam.src = ''; cam.removeAttribute('src'); cam.srcObject = s; cam.loop = true; await cam.play().catch(() => {});
+    const t = setInterval(() => g.drawImage(img, 0, 0), 33); // keep the stream producing frames
+    setTimeout(() => { snap(); setTimeout(() => clearInterval(t), 500); }, 900);
+  }
+}
+$('#bOpen').onclick = () => $('#file').click();
+$('#file').onchange = (e) => { loadSource(e.target.files[0]); e.target.value = ''; };
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => { e.preventDefault(); loadSource(e.dataTransfer.files[0]); });
