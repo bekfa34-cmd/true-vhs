@@ -424,7 +424,7 @@ function openViewer(c) {
 }
 function closeViewer() { $('#viewer').hidden = true; $('#vMedia').textContent = ''; URL.revokeObjectURL(vUrl); }
 $('#vBack').onclick = closeViewer;
-$('#bGal').onclick = $('#bMenu').onclick = () => openGallery();
+$('#bGal').onclick = () => openGallery();
 $('#gClose').onclick = () => ($('#sheet').hidden = true);
 document.querySelectorAll('.tabs button').forEach((b) => (b.onclick = () => openGallery(b.dataset.t)));
 
@@ -563,7 +563,7 @@ async function loadSource(f) {
     setTimeout(() => { snap(); setTimeout(() => clearInterval(t), 500); }, 900);
   }
 }
-$('#bOpen').onclick = () => $('#file').click();
+$('#bMenu').onclick = () => $('#file').click();
 $('#file').onchange = (e) => { loadSource(e.target.files[0]); e.target.value = ''; };
 addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', (e) => { e.preventDefault(); loadSource(e.dataTransfer.files[0]); });
