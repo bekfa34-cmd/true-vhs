@@ -567,3 +567,9 @@ $('#bMenu').onclick = () => $('#file').click();
 $('#file').onchange = (e) => { loadSource(e.target.files[0]); e.target.value = ''; };
 addEventListener('dragover', (e) => e.preventDefault());
 addEventListener('drop', (e) => { e.preventDefault(); loadSource(e.dataTransfer.files[0]); });
+
+// volume keys = shutter (shortcut: iPhone Safari never delivers physical volume buttons; only keyboards/remotes that send them)
+addEventListener('keydown', (e) => {
+  if (e.repeat || !/^(AudioVolume(Up|Down)|VolumeUp|VolumeDown)$/.test(e.key)) return;
+  e.preventDefault(); $('#shutter').click();
+});
